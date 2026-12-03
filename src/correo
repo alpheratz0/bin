@@ -1,0 +1,58 @@
+#!/bin/sh
+
+BASE='https://ahiva.correo.com.uy/servicioConsultaTntIps-web'
+
+error() { printf 'error: %s\n' "$*" >&2; exit 1; }
+
+case ${1-} in
+-h|--help)
+    sed -n '2,5s/^# \{0,1\}//p' "$0"
+    exit 0 ;;
+esac
+
+[ $# -gt 0 ] || error "usage: $0 id [id...]"
+
+for cmd in curl jq; do
+    command -v "$cmd" >/dev/null 2>&1 || error "missing $cmd"
+done
+
+piezas=
+for id in "$@"; do
+    case $id in
+    ''|*[!A-Za-z0-9]*) error "invalid id: '$id' (only alphanumeric characters)" ;;
+    esac
+    piezas="${piezas:+$piezas%3B}$(printf %s "$id" | tr '[:lower:]' '[:upper:]')"
+done
+
+json=$(curl -sS --fail --compressed --max-time 30 \
+    -H 'User-Agent: Mozilla/5.0 (X11; Linux x86_64; rv:161.0) Gecko/20100101 Firefox/161.0' \
+    -H 'Accept: */*' \
+    -H "Referer: $BASE/?pieza=&" \
+    -H 'Cache-Control: no-cache' \
+    "$BASE/api/v1/tracking/eventosweb?codigoPieza=$piezas") ||
+    error "request failed"
+
+printf '%s' "$json" | jq -e 'type == "array"' >/dev/null 2>&1 ||
+    error "unexpected response: $(printf '%s' "$json" | head -c 300)"
+
+# Colores solo si la salida es una terminal (y no está definida NO_COLOR)
+color=false
+[ -t 1 ] && [ -z "${NO_COLOR-}" ] && color=true
+
+printf '%s' "$json" | jq -r --argjson color "$color" '
+    def paint($c): if $color then "\u001b[\($c)m\(.)\u001b[0m" else . end;
+    def skyblue: paint("96");
+    def yellow: paint("33");
+    def white: paint("97");
+    def clean: (. // "") | gsub("\\s+"; " ") | gsub(" ?, ?"; ", ") | ltrimstr(" ") | rtrimstr(" ");
+    def orden: (.fecha // "") | "\(.[6:10])/\(.[3:5])/\(.[0:2])\(.[10:])";
+    .[]
+    | (.eventos // []) as $ev
+    | (.idInternacional // "?") as $id
+    | if ($ev | length) == 0 then
+        "\($id | skyblue)  \("Sin eventos (\(.estado // "-"))" | white)"
+      else
+        ($ev | reverse | max_by(orden)) as $u
+        | "\($id | skyblue)  \($u.fecha // "-" | yellow)  \($u.evento | clean | white)"
+      end
+'
